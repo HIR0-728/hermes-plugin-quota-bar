@@ -1,13 +1,15 @@
-"""Read-only subscription quota for the quota-bar desktop chip.
+"""Read-only subscription quota for the quota-bar desktop chip and the /quota command.
 
-GET /api/plugins/quota-bar/quota[?refresh=true]
+GET /api/plugins/quota-bar/quota[?refresh=true]; ``snapshot()`` is the same body for in-process callers.
 Only labels, percentages and reset times leave this module — never tokens,
 emails or the raw provider payload.
 """
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 from fastapi import APIRouter
@@ -24,7 +26,7 @@ CACHE_TTL_S = 120.0
 _WINDOW_NAMES = {18000: "5h", 604800: "Weekly"}
 
 _cache: dict = {"at": 0.0, "body": None}
-_lock = asyncio.Lock()
+_lock = threading.Lock()
 
 
 def _iso(value) -> str | None:
@@ -111,10 +113,16 @@ def _read(provider: str, name: str) -> dict:
 
 @router.get("/quota")
 async def quota(refresh: bool = False):
-    async with _lock:
+    return await asyncio.to_thread(snapshot, refresh)
+
+
+def snapshot(refresh: bool = False) -> dict:
+    """Cached usage body shared by the REST route and the /quota slash command."""
+    with _lock:
         if refresh or _cache["body"] is None or time.monotonic() - _cache["at"] > CACHE_TTL_S:
-            providers = await asyncio.gather(*(asyncio.to_thread(_read, p, n) for p, n in PROVIDERS))
-            _cache["body"] = {"profile": _profile_name(), "providers": list(providers),
+            with ThreadPoolExecutor(max_workers=len(PROVIDERS)) as pool:
+                providers = list(pool.map(lambda pn: _read(*pn), PROVIDERS))
+            _cache["body"] = {"profile": _profile_name(), "providers": providers,
                               "fetched_at": datetime.now(timezone.utc).isoformat()}
             _cache["at"] = time.monotonic()
         return _cache["body"]
