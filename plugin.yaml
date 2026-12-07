@@ -1,0 +1,7 @@
+name: quota-bar
+version: 0.1.0
+manifest_version: 2
+description: Claude と ChatGPT/Codex の使用状況・週間残量を Desktop のステータスバーに表示（読み取り専用）
+author: hir0
+license: MIT
+tags: [desktop, usage, quota]
