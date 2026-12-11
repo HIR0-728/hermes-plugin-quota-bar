@@ -7,6 +7,7 @@ emails or the raw provider payload.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -120,8 +121,12 @@ def snapshot(refresh: bool = False) -> dict:
     """Cached usage body shared by the REST route and the /quota slash command."""
     with _lock:
         if refresh or _cache["body"] is None or time.monotonic() - _cache["at"] > CACHE_TTL_S:
+            # Profile secrets live in ContextVars, which a bare pool thread does not inherit (that made every
+            # read fail with "profile-scoping bug"). Copy the context here, in the caller's thread — one copy
+            # per task, since a Context cannot be entered by two threads at once.
+            runs = [contextvars.copy_context().run for _ in PROVIDERS]
             with ThreadPoolExecutor(max_workers=len(PROVIDERS)) as pool:
-                providers = list(pool.map(lambda pn: _read(*pn), PROVIDERS))
+                providers = list(pool.map(lambda run, pn: run(_read, *pn), runs, PROVIDERS))
             _cache["body"] = {"profile": _profile_name(), "providers": providers,
                               "fetched_at": datetime.now(timezone.utc).isoformat()}
             _cache["at"] = time.monotonic()

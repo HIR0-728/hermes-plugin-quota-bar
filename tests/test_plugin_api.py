@@ -1,3 +1,4 @@
+import contextvars
 import importlib.util
 import unittest
 from datetime import datetime, timezone
@@ -132,6 +133,21 @@ class QuotaApiTest(unittest.TestCase):
         with a, b, patch.object(api, 'fetch_account_usage', return_value=CLAUDE), \
                 patch.object(api, '_profile_name', return_value='work-atarayo'):
             self.assertEqual(client_for(api).get('/quota').json()['profile'], 'work-atarayo')
+
+    def test_providers_are_read_inside_the_callers_context(self):
+        """Profile secrets are bound in a ContextVar; a bare worker thread would not see them."""
+        api = load_api()
+        scope: contextvars.ContextVar[str | None] = contextvars.ContextVar('profile_scope', default=None)
+        seen = {}
+
+        def read(provider, name):
+            seen[provider] = scope.get()
+            return {'id': provider, 'name': name, 'plan': None, 'error': None, 'windows': []}
+
+        scope.set('this-profile')
+        with patch.object(api, '_read', side_effect=read):
+            api.snapshot(refresh=True)
+        self.assertEqual(seen, {'anthropic': 'this-profile', 'openai-codex': 'this-profile'})
 
 
 if __name__ == '__main__':
