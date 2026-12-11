@@ -134,6 +134,27 @@ class QuotaApiTest(unittest.TestCase):
                 patch.object(api, '_profile_name', return_value='work-atarayo'):
             self.assertEqual(client_for(api).get('/quota').json()['profile'], 'work-atarayo')
 
+    def test_cache_is_kept_per_profile(self):
+        """One gateway serves every profile; a cached body must never leak into another profile's view."""
+        api = load_api()
+        a, b = no_profile_login(api)
+        with a, b, patch.object(api, 'fetch_account_usage', return_value=CLAUDE) as fetch:
+            with patch.object(api, '_profile_name', return_value='work-atarayo'):
+                first = api.snapshot()
+                again = api.snapshot()
+            with patch.object(api, '_profile_name', return_value='default'):
+                other = api.snapshot()
+        self.assertEqual((first['profile'], other['profile']), ('work-atarayo', 'default'))
+        self.assertIs(first, again)
+        self.assertEqual(fetch.call_count, 4)  # 2 providers x (work-atarayo once + default once)
+
+    def test_rpc_returns_the_snapshot_and_honours_refresh(self):
+        api = load_api()
+        with patch.object(api, 'snapshot', return_value={'profile': 'p'}) as snap:
+            self.assertEqual(api.rpc_read({}), {'profile': 'p'})
+            api.rpc_read({'refresh': True}, session_id='s')
+        self.assertEqual([c.args for c in snap.call_args_list], [(False,), (True,)])
+
     def test_providers_are_read_inside_the_callers_context(self):
         """Profile secrets are bound in a ContextVar; a bare worker thread would not see them."""
         api = load_api()

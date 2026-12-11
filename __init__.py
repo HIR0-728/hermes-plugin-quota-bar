@@ -1,6 +1,7 @@
 """quota-bar: weekly Claude / ChatGPT-Codex usage.
 
 - Desktop: status-bar chip (desktop/plugin.js) backed by dashboard/plugin_api.py.
+- Desktop, per profile: the ``plugin.quota-bar.read`` RPC registered here, so the chip can follow the focused chat.
 - CLI / TUI / messaging: the ``/quota`` slash command registered here (same data and cache logic).
 Read-only; no agent tools or hooks.
 """
@@ -80,3 +81,7 @@ def register(ctx):
         description="Claude と ChatGPT/Codex の週間使用量を表示",
         args_hint="[refresh]",
     )
+    # Older Hermes has no plugin RPC; the desktop chip then falls back to the REST route.
+    register_rpc = getattr(ctx, "register_rpc", None)
+    if register_rpc is not None:
+        register_rpc("read", _api().rpc_read)

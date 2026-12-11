@@ -27,6 +27,10 @@ def win(label, used, scope='account', reset='2026-12-10T04:00:00+00:00'):
 class FakeCtx:
     def __init__(self):
         self.commands = {}
+        self.rpcs = {}
+
+    def register_rpc(self, name, handler):
+        self.rpcs[name] = handler
 
     def register_command(self, name, handler, description='', args_hint=''):
         self.commands[name] = (handler, description, args_hint)
@@ -84,6 +88,22 @@ class QuotaCommandTest(unittest.TestCase):
             self.assertEqual(read.call_count, 2)
             handler('refresh')
             self.assertEqual(read.call_count, 4)
+
+    def test_registers_a_read_rpc_for_the_desktop_chip(self):
+        ctx = FakeCtx()
+        self.pkg.register(ctx)
+        self.assertIs(ctx.rpcs['read'], self.api.rpc_read)
+
+    def test_registers_without_rpc_support_on_older_hermes(self):
+        class OldCtx:
+            commands = {}
+
+            def register_command(self, name, handler, description='', args_hint=''):
+                self.commands[name] = handler
+
+        ctx = OldCtx()
+        self.pkg.register(ctx)
+        self.assertIn('quota', ctx.commands)
 
 
 if __name__ == '__main__':

@@ -3,13 +3,14 @@
  * Data: GET /api/plugins/quota-bar/quota (dashboard/plugin_api.py, read-only).
  */
 import {
-  Button, cn, haptic, Popover, PopoverContent, PopoverTrigger, STATUSBAR_AREAS,
-  usePluginI18n, useQuery, useQueryClient
+  Button, cn, haptic, host, Popover, PopoverContent, PopoverTrigger, STATUSBAR_AREAS,
+  usePluginI18n, useQuery, useQueryClient, useValue
 } from '@hermes/plugin-sdk'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'quota-bar'
-const KEY = [ID, 'quota']
+const RPC = `plugin.${ID}.read`
+const ROUTES_KEY = [ID, 'routes']
 const SHORT = { anthropic: 'Claude', 'openai-codex': 'GPT' }
 
 const LOCALES = {
@@ -94,13 +95,31 @@ function ProviderCard({ p, t }) {
   })
 }
 
-function makeChip(ctx) {
-  const load = refresh => ctx.rest(refresh ? '/quota?refresh=true' : '/quota')
+/**
+ * Usage of the profile that owns the chat being looked at — not the app's ambient profile. `ctx.rest` always
+ * lands on the ambient one (it does not move when a Bot on another profile is focused), so the owner is
+ * addressed through its gateway route instead. Without an owner, or when the route cannot be resolved for the
+ * ambient profile itself, REST is exact; otherwise fail rather than show another profile's account.
+ */
+async function loadUsage(ctx, qc, owner, refresh) {
+  if (!owner) return ctx.rest(refresh ? '/quota?refresh=true' : '/quota')
+  const routes = await qc.fetchQuery({ queryKey: ROUTES_KEY, queryFn: () => host.profileRoutes(), staleTime: 5 * 60e3 })
+  const route = (routes || []).find(r => r.connectionId === owner.connectionId && (r.targetProfile === owner.profile || r.profile === owner.profile))
+  if (route) return host.requestProfile(route, RPC, { refresh })
+  const ambient = host.state.profile.get()
+  if (!ambient || ambient === owner.profile) return ctx.rest(refresh ? '/quota?refresh=true' : '/quota')
+  throw new Error(`no route to profile ${owner.profile}`)
+}
 
+function makeChip(ctx) {
   return function QuotaChip() {
     const t = usePluginI18n(ID)
     const qc = useQueryClient()
-    const q = useQuery({ queryKey: KEY, queryFn: () => load(false), refetchInterval: 5 * 60e3, staleTime: 60e3, retry: 1 })
+    const owner = useValue(host.state.focusedSessionOwner)
+    const ownerKey = owner ? `${owner.connectionId}::${owner.profile}` : 'ambient'
+    const key = [ID, 'quota', ownerKey]
+    const load = refresh => loadUsage(ctx, qc, owner, refresh)
+    const q = useQuery({ queryKey: key, queryFn: () => load(false), refetchInterval: 5 * 60e3, staleTime: 60e3, retry: 1 })
     const providers = q.data?.providers || []
 
     const summary = providers.length
@@ -113,7 +132,7 @@ function makeChip(ctx) {
 
     const refresh = async () => {
       haptic('tap')
-      qc.setQueryData(KEY, await load(true))
+      qc.setQueryData(key, await load(true))
     }
 
     return jsxs(Popover, {

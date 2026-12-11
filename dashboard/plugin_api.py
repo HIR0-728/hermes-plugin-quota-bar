@@ -26,8 +26,17 @@ DIRECTSDK = "claude-subscription-directsdk-experimental"
 CACHE_TTL_S = 120.0
 _WINDOW_NAMES = {18000: "5h", 604800: "Weekly"}
 
-_cache: dict = {"at": 0.0, "body": None}
-_lock = threading.Lock()
+# One gateway serves every profile from one process, so the cache is kept per profile name: a shared slot
+# would show one profile's quota under another's name. Each profile has its own lock so a slow fetch for
+# one never stalls the others.
+_cache: dict[str, dict] = {}
+_locks: dict[str, threading.Lock] = {}
+_locks_guard = threading.Lock()
+
+
+def _lock_for(profile: str) -> threading.Lock:
+    with _locks_guard:
+        return _locks.setdefault(profile, threading.Lock())
 
 
 def _iso(value) -> str | None:
@@ -118,16 +127,29 @@ async def quota(refresh: bool = False):
 
 
 def snapshot(refresh: bool = False) -> dict:
-    """Cached usage body shared by the REST route and the /quota slash command."""
-    with _lock:
-        if refresh or _cache["body"] is None or time.monotonic() - _cache["at"] > CACHE_TTL_S:
+    """Cached usage body shared by the REST route, the RPC and the /quota slash command."""
+    profile = _profile_name()
+    with _lock_for(profile):
+        entry = _cache.get(profile)
+        if refresh or entry is None or time.monotonic() - entry["at"] > CACHE_TTL_S:
             # Profile secrets live in ContextVars, which a bare pool thread does not inherit (that made every
             # read fail with "profile-scoping bug"). Copy the context here, in the caller's thread — one copy
             # per task, since a Context cannot be entered by two threads at once.
             runs = [contextvars.copy_context().run for _ in PROVIDERS]
             with ThreadPoolExecutor(max_workers=len(PROVIDERS)) as pool:
                 providers = list(pool.map(lambda run, pn: run(_read, *pn), runs, PROVIDERS))
-            _cache["body"] = {"profile": _profile_name(), "providers": providers,
-                              "fetched_at": datetime.now(timezone.utc).isoformat()}
-            _cache["at"] = time.monotonic()
-        return _cache["body"]
+            entry = _cache[profile] = {
+                "at": time.monotonic(),
+                "body": {"profile": profile, "providers": providers,
+                         "fetched_at": datetime.now(timezone.utc).isoformat()},
+            }
+        return entry["body"]
+
+
+def rpc_read(params: dict, *, session_id: str | None = None) -> dict:
+    """``plugin.quota-bar.read``: the same body, answered by the gateway of the profile the desktop asks.
+
+    The REST route always lands on the app's ambient profile; this one is routed per call
+    (``host.requestProfile``), which is how the chip follows the chat — or Bot — being looked at.
+    """
+    return snapshot(bool((params or {}).get("refresh")))
