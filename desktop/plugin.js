@@ -3,7 +3,7 @@
  * Data: GET /api/plugins/quota-bar/quota (dashboard/plugin_api.py, read-only).
  */
 import {
-  Button, cn, haptic, host, Popover, PopoverContent, PopoverTrigger, STATUSBAR_AREAS,
+  Button, cn, Codicon, haptic, host, Popover, PopoverContent, PopoverTrigger, STATUSBAR_AREAS,
   usePluginI18n, useQuery, useQueryClient, useValue
 } from '@hermes/plugin-sdk'
 import { jsx, jsxs } from 'react/jsx-runtime'
@@ -17,12 +17,12 @@ const LOCALES = {
   en: {
     title: 'Subscription usage', chipTip: 'Weekly usage (used %) — click for details', refresh: 'Refresh', loading: 'Loading…', left: 'left', used: 'used',
     resets: when => `resets ${when}`, failed: 'Could not load usage', shared: 'ChatGPT and Codex share one allowance; Claude chat and Claude Code share one allowance.',
-    updated: when => `updated ${when}`
+    updated: when => `updated ${when}`, shortLimit: 'Short-term limit reached'
   },
   ja: {
     title: 'サブスク使用状況', chipTip: '週間の使用量（%）— クリックで詳細', refresh: '更新', loading: '読み込み中…', left: '残り', used: '使用',
     resets: when => `${when}にリセット`, failed: '使用状況を取得できません', shared: 'ChatGPTとCodex、Claudeチャットと Claude Code はそれぞれ同じ枠を共有します。',
-    updated: when => `${when}に更新`
+    updated: when => `${when}に更新`, shortLimit: '短時間枠の上限に到達'
   }
 }
 
@@ -31,6 +31,29 @@ const remaining = w => (w && w.used != null ? Math.max(0, Math.round(100 - w.use
 function weekly(provider) {
   const ws = provider.windows || []
   return ws.find(w => w.kind === 'week' && w.scope === 'account') || ws.find(w => w.kind === 'week') || null
+}
+
+export function ProviderSummary({ p, t }) {
+  const w = weekly(p)
+  const used = w?.used == null ? null : Math.round(w.used)
+  const exhausted = (p.windows || []).find(w =>
+    w.kind === 'session' && w.scope === 'account' && w.used >= 100)
+  const reset = stamp(exhausted?.reset)
+  const title = reset ? `${t('shortLimit')} · ${t('resets', reset)}` : t('shortLimit')
+  const name = SHORT[p.id] || p.name
+  return jsxs('span', {
+    className: 'inline-flex items-center gap-0.5 whitespace-nowrap',
+    children: [
+      exhausted ? jsx('span', {
+        className: 'inline-flex items-center text-ds-warning',
+        role: 'img',
+        'aria-label': title,
+        title,
+        children: jsx(Codicon, { name: 'warning', size: 11, 'aria-hidden': true })
+      }) : null,
+      `${name} ${used == null ? '—' : `${used}%`}${used != null && used >= 85 ? '!' : ''}`
+    ]
+  })
 }
 
 function relative(iso) {
@@ -123,11 +146,10 @@ function makeChip(ctx) {
     const providers = q.data?.providers || []
 
     const summary = providers.length
-      ? providers.map(p => {
-          const w = weekly(p)
-          const used = w && w.used != null ? Math.round(w.used) : null
-          return `${SHORT[p.id] || p.name} ${used == null ? '—' : `${used}%`}${used != null && used >= 85 ? '!' : ''}`
-        }).join(' · ')
+      ? providers.flatMap((p, i) => {
+          const item = jsx(ProviderSummary, { p, t }, p.id)
+          return i ? [jsx('span', { 'aria-hidden': true, children: '·' }, `${p.id}-separator`), item] : [item]
+        })
       : q.isError ? `quota ${t('failed')}` : t('loading')
 
     const refresh = async () => {
